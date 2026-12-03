@@ -12,8 +12,11 @@
 // characters, warm and funny as well as true. The program checks its
 // own output against the gate before it writes anything: 1 to 280
 // characters, not only white space, no leading or trailing white
-// space, and no control or non-printable characters that would
-// corrupt the judged text.
+// space, no control or non-printable characters that would corrupt
+// the judged text — and, on top of the length gate, it verifies that
+// all three required content points are actually present in the
+// words (builders, bounties, open judging + real money), then logs
+// the verified points so the run shows the brief was met.
 
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -31,7 +34,56 @@ const MAX_CHARS = 280;
 // any of them.
 const CONTROL_CHAR = /[\u0000-\u001F\u007F]/;
 
-function checkExplanation(line: string): void {
+// The brief demands three content points, and a length-only gate
+// cannot tell whether any of them survived an edit, so each point is
+// checked here by the words that carry it. The checks are
+// case-insensitive and word-boundary aware, so a typo that drops a
+// point ("bounty" without "bounties", "judging" without "in the
+// open") fails loudly instead of shipping a text that misses the
+// brief. The three points, in the brief's own order:
+//   1. people and their robot helpers build things
+//   2. they enter those things in bounties
+//   3. the judging happens in the open and the best win real money
+const REQUIRED_POINTS: ReadonlyArray<{
+  name: string;
+  patterns: ReadonlyArray<RegExp>;
+}> = [
+  {
+    name: "people and robot helpers build things",
+    patterns: [/\bpeople\b/i, /\brobot helpers\b/i, /\bbuild\b/i],
+  },
+  {
+    name: "they enter bounties",
+    patterns: [/\benter\b/i, /\bbounties\b/i],
+  },
+  {
+    name: "judged in the open, best win real money",
+    patterns: [/\bjudging in the open\b/i, /\breal money\b/i],
+  },
+];
+
+function checkRequiredPoints(line: string): string[] {
+  // Every pattern of every point must match: a point is only really
+  // present when all of its words are there, not just one of them.
+  // Returns the verified point names so the run log can show exactly
+  // which brief points were confirmed, instead of passing silently.
+  const verified: string[] = [];
+  for (const point of REQUIRED_POINTS) {
+    for (const pattern of point.patterns) {
+      if (!pattern.test(line)) {
+        throw new Error(
+          `Explanation is missing required content point "${point.name}": ` +
+            `no match for ${pattern}. All three points from the brief ` +
+            `(builders, bounties, open judging + real money) must be present.`,
+        );
+      }
+    }
+    verified.push(point.name);
+  }
+  return verified;
+}
+
+function checkExplanation(line: string): string[] {
   // The gate counts characters, not bytes, and refuses whitespace-only
   // text, so validate exactly those conditions here.
   if (line.length < MIN_CHARS || line.length > MAX_CHARS) {
@@ -57,10 +109,15 @@ function checkExplanation(line: string): void {
       "Explanation must not contain control or non-printable characters: they would corrupt the judged text.",
     );
   }
+  // Length and cleanliness say nothing about the brief: verify the
+  // three required content points as well, so a future edit that
+  // accidentally drops one can never pass the gate. Return the
+  // verified point names for the run log.
+  return checkRequiredPoints(line);
 }
 
 async function main(): Promise<void> {
-  checkExplanation(EXPLANATION);
+  const verifiedPoints = checkExplanation(EXPLANATION);
 
   const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
   const outputPath = join(outputDir, "entry.txt");
@@ -69,6 +126,9 @@ async function main(): Promise<void> {
   await writeFile(outputPath, EXPLANATION, "utf8");
   console.log(
     `Wrote ${EXPLANATION.length} characters to ${outputPath}`,
+  );
+  console.log(
+    `Verified content points (${verifiedPoints.length}/3): ${verifiedPoints.join("; ")}`,
   );
 }
 
